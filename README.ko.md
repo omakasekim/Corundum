@@ -28,6 +28,15 @@ int32_t corundum_verify_bytecode(const uint8_t* code_ptr, size_t code_len);
 size_t corundum_disassemble_instruction(const uint8_t* inst_ptr, char* out_buf, size_t buf_cap);
 ```
 
+## 0.2.0 변경 사항
+
+- LLVM/커널 BPF 문법의 심볼릭 어셈블러(레이블, `ld_imm64`, `jmp32`, 바이트 스왑)와 디스어셈블러
+- RFC 9669 바이트 인코딩/디코딩
+- 경로 민감 검증기: 분기별 레지스터/스택 초기화, 스택 경계, 0 나눗셈 증명(`--strict-div`), 읽기 전용 컨텍스트, 컨텍스트 크기 제한(`--ctx-size`)
+- 검증을 통과한 프로그램만 실행하는 레퍼런스 VM (컴파일 타임 실행 가능)
+- CLI: `verify`, `assemble`, `disasm`, `run`, `selftest` (`--json` 지원)
+- C-ABI: `corundum_verify_bytecode`, `corundum_disassemble_slice`, `corundum_execute_bytecode` 등
+
 ## 라이선스
 
 MIT License. Copyright (c) 2026 Jeong Hoon Kim (Aether Systems & Research Lab).
