@@ -1600,7 +1600,8 @@ pub const Verifier = struct {
                             if (dst_is_ptr and (a.op == .add or a.op == .sub)) {
                                 if (dst_st.has_ptr_off and src_st.has_const) {
                                     const delta: i64 = if (a.op == .add) src_st.const_val else -%src_st.const_val;
-                                    const next_off: i64 = @as(i64, dst_st.ptr_off) + delta;
+                                    // 64-bit constants can push the sum past i64; that is out of range too.
+                                    const next_off: i64 = std.math.add(i64, dst_st.ptr_off, delta) catch std.math.maxInt(i64);
                                     if (next_off >= std.math.minInt(i32) and next_off <= std.math.maxInt(i32)) {
                                         st.regs[dst_idx] = .{
                                             .kind = dst_st.kind,
@@ -1616,7 +1617,7 @@ pub const Verifier = struct {
                                 }
                             } else if (src_is_ptr and a.op == .add) {
                                 if (src_st.has_ptr_off and dst_st.has_const) {
-                                    const next_off: i64 = @as(i64, src_st.ptr_off) + dst_st.const_val;
+                                    const next_off: i64 = std.math.add(i64, src_st.ptr_off, dst_st.const_val) catch std.math.maxInt(i64);
                                     if (next_off >= std.math.minInt(i32) and next_off <= std.math.maxInt(i32)) {
                                         st.regs[dst_idx] = .{
                                             .kind = src_st.kind,

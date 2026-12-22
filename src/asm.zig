@@ -910,3 +910,47 @@ test "assembler reports line-accurate diagnostics on syntax and label errors" {
         },
     }
 }
+
+test "verifier rejects pointer offsets pushed past i64 by a 64-bit constant instead of overflowing" {
+    // Each program adds or subtracts a full-width constant to a pointer whose
+    // tracked offset is already non-zero. The offset sum must be computed
+    // without overflowing; the resulting pointer is unbounded and the
+    // dereference must be rejected.
+    const sources = [_][]const u8{
+        // ctx pointer + huge constant (dst is the pointer)
+        \\  r1 += 8
+        \\  r2 = 0x7fffffffffffffff ll
+        \\  r1 += r2
+        \\  r0 = *(u8 *)(r1 + 0)
+        \\  exit
+        ,
+        // huge constant + ctx pointer (src is the pointer)
+        \\  r1 += 8
+        \\  r2 = 0x7fffffffffffffff ll
+        \\  r2 += r1
+        \\  r0 = *(u8 *)(r2 + 0)
+        \\  exit
+        ,
+        // stack pointer below zero minus INT64_MIN
+        \\  r3 = r10
+        \\  r3 += -8
+        \\  r2 = 0x8000000000000000 ll
+        \\  r3 += r2
+        \\  r0 = *(u8 *)(r3 + 0)
+        \\  exit
+        ,
+        \\  r3 = r10
+        \\  r3 += -8
+        \\  r2 = 0x7fffffffffffffff ll
+        \\  r3 -= r2
+        \\  r3 -= r2
+        \\  r0 = *(u8 *)(r3 + 0)
+        \\  exit
+        ,
+    };
+    for (sources) |src| {
+        var out: [16]ebpf.Insn = undefined;
+        const n = try Assembler.assemble(src, &out);
+        try std.testing.expect(std.meta.isError(ebpf.Verifier.verifyWithOptions(out[0..n], .{ .ctx_size = 64 })));
+    }
+}

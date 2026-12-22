@@ -33,7 +33,7 @@ ASM
 ./zig-out/bin/corundum selftest --json
 ```
 
-The verifier walks every path through the program. It tracks which registers and stack slots are initialized on each branch, bounds stack accesses, refuses writes to the read-only context, and with `--strict-div` requires a proof from branch predicates that a register divisor is non-zero. The reference VM executes only programs that pass verification.
+The verifier walks every path through the program. It tracks which registers and stack slots are initialized on each branch, bounds stack accesses (pointer offset arithmetic is overflow-checked, and a pointer whose offset leaves the tracked range can no longer be dereferenced), refuses writes to the read-only context, and with `--strict-div` requires a proof from branch predicates that a register divisor is non-zero. The reference VM executes only programs that pass verification.
 
 ## Building and Testing
 

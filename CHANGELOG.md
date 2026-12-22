@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.1] - 2026-12-22
+
+### Fixed
+- Security: adding or subtracting a 64-bit constant register to a pointer whose tracked offset was already non-zero (for example `r1 += 8; r2 = 0x7fffffffffffffff ll; r1 += r2`) overflowed the verifier's i64 offset sum. Untrusted bytecode passed to `verify`, `corundum_verify_bytecode` or `corundum_execute_bytecode` crashed the process with an integer-overflow panic in safe builds and was undefined behaviour in ReleaseFast. The sum is now checked; an out-of-range result makes the pointer's offset unknown, so any later dereference is rejected.
+
+### Added
+- Regression test covering ctx and stack pointers pushed past the i64 range from either operand position.
+
 ## [0.2.0] - 2026-11-20
 
 ### Added
