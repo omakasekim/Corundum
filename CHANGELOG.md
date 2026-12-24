@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-24
 
 ### Fixed
 - `--strict-div` accepted programs that divide by zero: `w2 |= w3` and the 32-bit comparisons `if w2 == w3` / `if w2 != w3` took a register that is non-zero as a 64-bit value (for example `0x100000000`) as proof that the 32-bit result is non-zero.
