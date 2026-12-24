@@ -112,9 +112,9 @@ pub export fn corundum_disassemble_slice(
     const count = ebpf.decodeBytes(bytes, &insn_buf) catch return 0;
 
     var pos: usize = 0;
-    for (insn_buf[0..count], 0..) |insn, idx| {
+    for (0..count) |idx| {
         if (pos >= buf_cap) return 0;
-        const written = assembler.formatInsnBuf(insn, out_buf[pos..buf_cap]) catch return 0;
+        const written = assembler.formatProgramInsn(insn_buf[0..count], idx, out_buf[pos..buf_cap]) catch return 0;
         pos += written.len;
         if (idx + 1 < count) {
             if (pos >= buf_cap) return 0;
@@ -187,6 +187,7 @@ fn loadProgramFromFile(
     err_w: *std.Io.Writer,
 ) !?usize {
     const data = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(2 * 1024 * 1024)) catch |err| {
+        if (err == error.OutOfMemory) return err;
         try err_w.print("corundum: failed to read '{s}': {s}\n", .{ path, @errorName(err) });
         return null;
     };
@@ -235,6 +236,23 @@ fn printHelp(w: *std.Io.Writer) !void {
     );
 }
 
+fn isOption(arg: []const u8) bool {
+    return arg.len > 1 and arg[0] == '-';
+}
+
+fn unknownOption(err_w: *std.Io.Writer, arg: []const u8) !u8 {
+    try err_w.print("corundum: unknown option '{s}' (run 'corundum help')\n", .{arg});
+    return 2;
+}
+
+/// True when both paths name the same existing file, also through links.
+fn sameFile(io: std.Io, a: []const u8, b: []const u8) bool {
+    const cwd = std.Io.Dir.cwd();
+    const sa = cwd.statFile(io, a, .{}) catch return false;
+    const sb = cwd.statFile(io, b, .{}) catch return false;
+    return sa.inode == sb.inode and sa.size == sb.size and std.meta.eql(sa.mtime, sb.mtime);
+}
+
 fn cmdVerify(
     io: std.Io,
     gpa: std.mem.Allocator,
@@ -266,6 +284,8 @@ fn cmdVerify(
                 try err_w.writeAll("corundum: invalid integer for --ctx-size\n");
                 return 2;
             };
+        } else if (isOption(a)) {
+            return unknownOption(err_w, a);
         } else if (file_path == null) {
             file_path = a;
         } else {
@@ -310,7 +330,7 @@ fn cmdVerify(
         .err => |d| {
             var line_buf: [128]u8 = undefined;
             const insn_str = if (d.pc < prog.len)
-                (assembler.formatInsnBuf(prog[d.pc], &line_buf) catch "<insn>")
+                (assembler.formatProgramInsn(prog, d.pc, &line_buf) catch "<insn>")
             else
                 "<eof>";
             if (json_mode) {
@@ -352,6 +372,8 @@ fn cmdAssemble(
             }
             i += 1;
             out_path = args[i];
+        } else if (isOption(a)) {
+            return unknownOption(err_w, a);
         } else if (file_path == null) {
             file_path = a;
         } else {
@@ -384,10 +406,20 @@ fn cmdAssemble(
     const byte_len = ebpf.encodedByteLen(prog);
     const bytes = try gpa.alloc(u8, byte_len);
     defer gpa.free(bytes);
-    _ = try ebpf.encodeBytes(prog, bytes);
+    _ = ebpf.encodeBytes(prog, bytes) catch |err| {
+        try err_w.print("corundum: cannot encode '{s}': {s}\n", .{ path, @errorName(err) });
+        return 1;
+    };
 
     if (out_path) |op| {
-        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = op, .data = bytes });
+        if (sameFile(io, path, op)) {
+            try err_w.print("corundum: refusing to overwrite the source '{s}'\n", .{path});
+            return 1;
+        }
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = op, .data = bytes }) catch |err| {
+            try err_w.print("corundum: cannot write '{s}': {s}\n", .{ op, @errorName(err) });
+            return 1;
+        };
         if (!show_hex) {
             try out_w.print("Assembled {d} instructions ({d} bytes) -> {s}\n", .{ count, byte_len, op });
         }
@@ -414,12 +446,14 @@ fn cmdDisasm(
     out_w: *std.Io.Writer,
     err_w: *std.Io.Writer,
 ) !u8 {
+    if (args.len > 0 and isOption(args[0])) return unknownOption(err_w, args[0]);
     if (args.len != 1) {
         try err_w.writeAll("corundum: disasm requires exactly one raw bytecode file path\n");
         return 2;
     }
 
     const data = std.Io.Dir.cwd().readFileAlloc(io, args[0], gpa, .limited(2 * 1024 * 1024)) catch |err| {
+        if (err == error.OutOfMemory) return err;
         try err_w.print("corundum: failed to read '{s}': {s}\n", .{ args[0], @errorName(err) });
         return 1;
     };
@@ -437,7 +471,7 @@ fn cmdDisasm(
     var text_buf: [128]u8 = undefined;
     for (insn_buf[0..count], 0..) |insn, idx| {
         const w = data[slot_pc * 8 ..][0..8];
-        const text = try assembler.formatInsnBuf(insn, &text_buf);
+        const text = try assembler.formatProgramInsn(insn_buf[0..count], idx, &text_buf);
         try out_w.print(
             "{d: >4} [{d: >4}]: {x:0>2} {x:0>2} {x:0>2} {x:0>2} {x:0>2} {x:0>2} {x:0>2} {x:0>2}    {s}\n",
             .{ idx, slot_pc, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], text },
@@ -483,6 +517,8 @@ fn cmdRun(
             }
             i += 1;
             ctx_hex = args[i];
+        } else if (isOption(a)) {
+            return unknownOption(err_w, a);
         } else if (file_path == null) {
             file_path = a;
         } else {
@@ -497,7 +533,8 @@ fn cmdRun(
     };
 
     const ctx_bytes: []u8 = if (ctx_hex) |h|
-        parseHexBytes(gpa, h) catch {
+        parseHexBytes(gpa, h) catch |err| {
+            if (err == error.OutOfMemory) return err;
             try err_w.writeAll("corundum: invalid --ctx-hex payload\n");
             return 2;
         }
@@ -539,10 +576,11 @@ fn cmdRun(
     return 0;
 }
 
-fn cmdSelftest(args: []const []const u8, out_w: *std.Io.Writer) !u8 {
+fn cmdSelftest(args: []const []const u8, out_w: *std.Io.Writer, err_w: *std.Io.Writer) !u8 {
     var json_mode = false;
     for (args) |a| {
-        if (std.mem.eql(u8, a, "--json")) json_mode = true;
+        if (!std.mem.eql(u8, a, "--json")) return unknownOption(err_w, a);
+        json_mode = true;
     }
 
     const prog_pkt = comptime assembler.Assembler.comptimeAssembleAndVerify(
@@ -595,21 +633,32 @@ pub fn main(init: std.process.Init) !u8 {
     var err_buf: [2048]u8 = undefined;
     var stdout_w = std.Io.File.stdout().writerStreaming(init.io, &out_buf);
     var stderr_w = std.Io.File.stderr().writerStreaming(init.io, &err_buf);
-    defer stdout_w.interface.flush() catch {};
-    defer stderr_w.interface.flush() catch {};
+    const out = &stdout_w.interface;
+    const err = &stderr_w.interface;
+    defer err.flush() catch {};
 
     var arg_it = try init.minimal.args.iterateAllocator(init.gpa);
     defer arg_it.deinit();
-
     var args_list = std.ArrayList([]const u8).empty;
     defer args_list.deinit(init.gpa);
-
     _ = arg_it.next(); // program name
-    while (arg_it.next()) |arg| {
-        try args_list.append(init.gpa, arg);
-    }
+    while (arg_it.next()) |arg| try args_list.append(init.gpa, arg);
 
-    if (args_list.items.len == 0) {
+    const status = dispatch(init.io, init.gpa, args_list.items, out, err) catch |e| {
+        const reason = if (e == error.WriteFailed) "cannot write the output" else @errorName(e);
+        err.print("corundum: {s}\n", .{reason}) catch {};
+        return 1;
+    };
+    out.flush() catch {
+        err.writeAll("corundum: cannot write the output\n") catch {};
+        return 1;
+    };
+    return status;
+}
+
+/// Run one command line (without the program name) and return its exit status.
+pub fn dispatch(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
+    if (args.len == 0) {
         const prog = [_]ebpf.Insn{
             .{ .alu_imm = .{ .op = .mov, .is_64 = true, .dst = .r0, .imm = 0 } },
             .{ .alu_imm = .{ .op = .add, .is_64 = true, .dst = .r0, .imm = 42 } },
@@ -620,30 +669,23 @@ pub fn main(init: std.process.Init) !u8 {
         ebpf.Verifier.comptimeVerify(&prog);
 
         try ebpf.Verifier.verify(&prog);
-        try stdout_w.interface.writeAll("Corundum: eBPF program verified successfully with 0 violations.\n");
+        try out.writeAll("Corundum: eBPF program verified successfully with 0 violations.\n");
         return 0;
     }
 
-    const cmd = args_list.items[0];
-    const sub_args = args_list.items[1..];
-
+    const cmd = args[0];
+    const sub_args = args[1..];
     if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h")) {
-        try printHelp(&stdout_w.interface);
+        try printHelp(out);
         return 0;
-    } else if (std.mem.eql(u8, cmd, "verify")) {
-        return try cmdVerify(init.io, init.gpa, sub_args, &stdout_w.interface, &stderr_w.interface);
-    } else if (std.mem.eql(u8, cmd, "assemble")) {
-        return try cmdAssemble(init.io, init.gpa, sub_args, &stdout_w.interface, &stderr_w.interface);
-    } else if (std.mem.eql(u8, cmd, "disasm")) {
-        return try cmdDisasm(init.io, init.gpa, sub_args, &stdout_w.interface, &stderr_w.interface);
-    } else if (std.mem.eql(u8, cmd, "run")) {
-        return try cmdRun(init.io, init.gpa, sub_args, &stdout_w.interface, &stderr_w.interface);
-    } else if (std.mem.eql(u8, cmd, "selftest")) {
-        return try cmdSelftest(sub_args, &stdout_w.interface);
-    } else {
-        try stderr_w.interface.print("corundum: unknown subcommand '{s}' (run 'corundum help')\n", .{cmd});
-        return 2;
     }
+    if (std.mem.eql(u8, cmd, "verify")) return cmdVerify(io, gpa, sub_args, out, err);
+    if (std.mem.eql(u8, cmd, "assemble")) return cmdAssemble(io, gpa, sub_args, out, err);
+    if (std.mem.eql(u8, cmd, "disasm")) return cmdDisasm(io, gpa, sub_args, out, err);
+    if (std.mem.eql(u8, cmd, "run")) return cmdRun(io, gpa, sub_args, out, err);
+    if (std.mem.eql(u8, cmd, "selftest")) return cmdSelftest(sub_args, out, err);
+    try err.print("corundum: unknown subcommand '{s}' (run 'corundum help')\n", .{cmd});
+    return 2;
 }
 
 // ============================================================================
@@ -654,6 +696,7 @@ test {
     std.testing.refAllDecls(ebpf);
     std.testing.refAllDecls(assembler);
     std.testing.refAllDecls(vm);
+    _ = @import("tests.zig");
 }
 
 test "comptime eBPF verification succeeds on safe DAG" {
@@ -828,8 +871,8 @@ test "property test: random valid DAGs round-trip codec/asm and preserve verifie
 
         // 2. Disassembly -> Assembly round-trip
         var text_pos: usize = 0;
-        for (prog) |insn| {
-            const line = try assembler.formatInsnBuf(insn, asm_text[text_pos..]);
+        for (0..prog.len) |pc| {
+            const line = try assembler.formatProgramInsn(prog, pc, asm_text[text_pos..]);
             text_pos += line.len;
             asm_text[text_pos] = '\n';
             text_pos += 1;

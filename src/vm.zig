@@ -154,14 +154,15 @@ pub const Vm = struct {
         };
     }
 
+    /// RFC 9669 section 4.1: dividing by zero gives 0, the remainder is the dividend.
     fn execAlu(op: ebpf.AluOp, is_64: bool, lhs: u64, rhs: u64) VmError!u64 {
         if (is_64) {
             return switch (op) {
                 .add => lhs +% rhs,
                 .sub => lhs -% rhs,
                 .mul => lhs *% rhs,
-                .div => if (rhs == 0) error.DivisionByZero else lhs / rhs,
-                .mod => if (rhs == 0) error.DivisionByZero else lhs % rhs,
+                .div => if (rhs == 0) 0 else lhs / rhs,
+                .mod => if (rhs == 0) lhs else lhs % rhs,
                 .or_op => lhs | rhs,
                 .and_op => lhs & rhs,
                 .xor_op => lhs ^ rhs,
@@ -179,8 +180,8 @@ pub const Vm = struct {
                 .add => l32 +% r32,
                 .sub => l32 -% r32,
                 .mul => l32 *% r32,
-                .div => if (r32 == 0) return error.DivisionByZero else l32 / r32,
-                .mod => if (r32 == 0) return error.DivisionByZero else l32 % r32,
+                .div => if (r32 == 0) 0 else l32 / r32,
+                .mod => if (r32 == 0) l32 else l32 % r32,
                 .or_op => l32 | r32,
                 .and_op => l32 & r32,
                 .xor_op => l32 ^ r32,

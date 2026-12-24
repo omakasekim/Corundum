@@ -7,7 +7,7 @@ Corundum은 순수 Zig의 컴파일 타임 메타프로그래밍(`comptime`)을 
 ## 아키텍처 개요
 
 - **컴파일 타임 안전성 검증**: eBPF 레지스터 세트(R0~R10) 및 방향성 비순환 그래프(DAG) 불변식을 Zig 타입 시스템 내에 직접 모델링합니다. 순환 점프, 비정렬 64비트 메모리 로드, 미초기화 레지스터 읽기가 감지되면 바이너리 출력 전에 컴파일 에러를 발생시킵니다.
-- **철저한 태그 유니언(Tagged Union)**: ALU, 분기, 메모리, 시스템 호출 명령어를 `union(enum)` 변형으로 정의하여 수학적 엄밀성과 불법 상태 전이 차단을 보장합니다.
+- **철저한 태그 유니언(Tagged Union)**: ALU, 분기, 메모리, 시스템 호출 명령어를 `union(enum)` 변형으로 정의하여 모든 명령어 종류의 처리를 컴파일러가 확인합니다.
 - **제로 외부 의존성**: 독립 실행형 CLI 검증 바이너리와 C-ABI 공유 라이브러리(`libcorundum.so` / `libcorundum.dylib`)를 단일 빌드 스텝(`zig build`)으로 생성합니다.
 - **적대적 DAG 방어**: 최대 명령어 길이를 제한하고 항상 전진하는 분기 불변식을 강제하여 무한 루프 공격을 사전에 방지합니다.
 
@@ -36,6 +36,13 @@ size_t corundum_disassemble_instruction(const uint8_t* inst_ptr, char* out_buf, 
 - 검증을 통과한 프로그램만 실행하는 레퍼런스 VM (컴파일 타임 실행 가능)
 - CLI: `verify`, `assemble`, `disasm`, `run`, `selftest` (`--json` 지원)
 - C-ABI: `corundum_verify_bytecode`, `corundum_disassemble_slice`, `corundum_execute_bytecode` 등
+
+## 동작 참고
+
+- 숫자 점프(`goto +3`)는 LLVM과 커널처럼 8바이트 슬롯 단위입니다(`ld_imm64`는 2슬롯). `;`, `#`, `//` 뒤는 주석입니다.
+- `goto +0`은 역방향 점프처럼 거부됩니다. 32비트 나눗셈의 `--strict-div` 증명에는 알려진 상수가 필요합니다.
+- `--strict-div` 없이 0으로 나누면 VM은 RFC 9669대로 몫 0, 나머지는 피제수를 반환합니다.
+- 미지원: atomic, `gotol`, `may_goto`, 부호 있는 나눗셈, 부호 확장 이동/로드, 맵 fd, BPF 함수 간 호출
 
 ## 라이선스
 

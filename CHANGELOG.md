@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- `--strict-div` accepted programs that divide by zero: `w2 |= w3` and the 32-bit comparisons `if w2 == w3` / `if w2 != w3` took a register that is non-zero as a 64-bit value (for example `0x100000000`) as proof that the 32-bit result is non-zero.
+- Numeric jump offsets counted instructions instead of 8-byte slots, so `if r1 == 0 goto +3` across an `ld_imm64` was encoded with a different target than `llvm-mc` gives, and `disasm` printed offsets that disagreed with `llvm-objdump`. A numeric jump into the middle of an `ld_imm64` is now an error on its line.
+- Backward and out-of-range jumps kept their raw offset when bytecode was decoded, so encoding the program again changed it.
+- The assembler panicked (undefined behaviour in ReleaseFast) on a memory offset of `- 0x80000000`, and the verifier on a context size above the signed 64-bit range.
+- The VM stopped with `DivisionByZero` where RFC 9669 defines the result: quotient 0, remainder equal to the dividend.
+- `corundum assemble x.s -o x.s` replaced the source with bytecode; it is now refused, also through links. A failed write or a closed output is one line and exit status 1 instead of a stack trace or a silent success.
+- Numbers with a leading zero are octal as in LLVM; `r01` and `1_0` are rejected.
+- An unknown option is reported as such instead of being opened as a file; running out of memory is no longer reported as an unreadable file.
+
+### Added
+- `w` registers in loads and stores of up to 32 bits (`w2 = *(u32 *)(r1 + 0)`), as clang prints them with `-mcpu=v3`, and hexadecimal jump offsets.
+- `formatProgramInsn` for the text of one instruction within its program.
+- Fuzz tests for the assembler, the decoder and the soundness of the verifier, and tests of every failed allocation in the commands (24 -> 36 tests).
+
+### Changed
+- README: supported and unsupported syntax, error codes, and limits; `corundum_verify_slice` is no longer listed as a C function because its argument is a Zig type.
+
 ## [0.2.1] - 2026-12-22
 
 ### Fixed

@@ -365,6 +365,35 @@ pub fn encodedByteLen(insns: []const Insn) usize {
     return encodedSlotCount(insns) * 8;
 }
 
+/// Convert the offset of a jump at `pc` from 8-byte slots (bytecode, assembly text) to
+/// instructions (`Insn`). Fails when the target is the second half of an `ld_imm64`.
+pub fn logicalFromSlotOffset(insns: []const Insn, pc: usize, slot_off: i16) CodecError!i16 {
+    var target: i64 = @as(i64, @intCast(pc)) + 1;
+    var left: i64 = slot_off;
+    while (left > 0) : (target += 1) {
+        left -= if (target < insns.len) @intCast(insns[@intCast(target)].slotCount()) else 1;
+        if (left < 0) return error.JumpIntoWideInstruction;
+    }
+    while (left < 0) {
+        target -= 1;
+        left += if (target >= 0) @intCast(insns[@intCast(target)].slotCount()) else 1;
+        if (left > 0) return error.JumpIntoWideInstruction;
+    }
+    return @intCast(target - (@as(i64, @intCast(pc)) + 1));
+}
+
+/// Inverse of `logicalFromSlotOffset`; saturates at the ends of the i16 range.
+pub fn slotFromLogicalOffset(insns: []const Insn, pc: usize, logical_off: i16) i16 {
+    const next: i64 = @as(i64, @intCast(pc)) + 1;
+    const end = next + logical_off;
+    var slots: i64 = 0;
+    var i = @min(next, end);
+    while (i < @max(next, end)) : (i += 1) {
+        slots += if (i >= 0 and i < insns.len) @intCast(insns[@intCast(i)].slotCount()) else 1;
+    }
+    return std.math.lossyCast(i16, if (logical_off < 0) -slots else slots);
+}
+
 /// Encode logical `[]const Insn` into RFC 9669 `[]RawInsn`, translating logical jump offsets
 /// to 8-byte instruction-slot offsets whenever 2-slot `ld_imm64` instructions are present.
 pub fn encodeProgram(insns: []const Insn, out_raw: []RawInsn) CodecError!usize {
@@ -385,16 +414,16 @@ pub fn encodeProgram(insns: []const Insn, out_raw: []RawInsn) CodecError!usize {
         var raw = insn.encode();
         if (insn.jumpOffset()) |logical_off| {
             const target_signed: i64 = @as(i64, @intCast(pc)) + 1 + @as(i64, logical_off);
-            if (target_signed >= 0 and target_signed <= @as(i64, @intCast(insns.len))) {
-                const target_idx: usize = @intCast(target_signed);
-                const raw_delta: i64 = @as(i64, @intCast(slot_of[target_idx])) - (@as(i64, @intCast(slot_of[pc])) + 1);
-                if (raw_delta < std.math.minInt(i16) or raw_delta > std.math.maxInt(i16)) {
-                    return error.OffsetOverflow;
-                }
-                raw.off = @intCast(raw_delta);
-            } else {
-                raw.off = logical_off;
-            }
+            const len: i64 = @intCast(insns.len);
+            // Outside the program, every instruction counts as one slot.
+            const raw_target: i64 = if (target_signed < 0)
+                target_signed
+            else if (target_signed > len)
+                @as(i64, @intCast(cur_slot)) + (target_signed - len)
+            else
+                @intCast(slot_of[@intCast(target_signed)]);
+            const raw_delta = raw_target - (@as(i64, @intCast(slot_of[pc])) + 1);
+            raw.off = std.math.cast(i16, raw_delta) orelse return error.OffsetOverflow;
         }
         out_raw[out_idx] = raw;
         out_idx += 1;
@@ -655,25 +684,20 @@ pub fn decodeProgram(raw_slots: []const RawInsn, out_insns: []Insn) CodecError!u
     // Translate raw slot offsets into logical instruction offsets
     for (out_insns[0..insn_count], 0..) |*insn, pc| {
         if (insn.jumpOffset()) |raw_off| {
-            if (raw_off <= 0) {
-                // Keep non-positive offset intact so verifier reports CyclicJumpDetected
-                continue;
-            }
-            const raw_target: usize = @as(usize, insn_to_slot[pc]) + 1 + @as(usize, @intCast(raw_off));
-            if (raw_target >= raw_slots.len) {
-                // Out-of-bounds target: preserve an out-of-bounds logical offset for verifier
-                const min_oob: i64 = @as(i64, @intCast(insn_count)) - (@as(i64, @intCast(pc)) + 1);
-                const keep_off: i64 = if (@as(i64, raw_off) >= min_oob) @as(i64, raw_off) else min_oob;
-                insn.* = insn.withJumpOffset(@intCast(@min(keep_off, std.math.maxInt(i16))));
-                continue;
-            }
-            const target_insn = slot_to_insn[raw_target];
-            if (target_insn == no_insn) return error.JumpIntoWideInstruction;
-            const logical_delta: i64 = @as(i64, target_insn) - (@as(i64, @intCast(pc)) + 1);
-            if (logical_delta < std.math.minInt(i16) or logical_delta > std.math.maxInt(i16)) {
-                return error.OffsetOverflow;
-            }
-            insn.* = insn.withJumpOffset(@intCast(logical_delta));
+            const raw_target: i64 = @as(i64, insn_to_slot[pc]) + 1 + raw_off;
+            const slots: i64 = @intCast(raw_slots.len);
+            // A target outside the program stays as far outside, for the verifier to report.
+            const target: i64 = if (raw_target < 0)
+                raw_target
+            else if (raw_target >= slots)
+                @as(i64, @intCast(insn_count)) + (raw_target - slots)
+            else blk: {
+                const target_insn = slot_to_insn[@intCast(raw_target)];
+                if (target_insn == no_insn) return error.JumpIntoWideInstruction;
+                break :blk target_insn;
+            };
+            const logical_delta = target - (@as(i64, @intCast(pc)) + 1);
+            insn.* = insn.withJumpOffset(std.math.cast(i16, logical_delta) orelse return error.OffsetOverflow);
         }
     }
 
@@ -760,6 +784,13 @@ pub const RegState = struct {
             .ptr_off = off,
             .non_zero = true,
         };
+    }
+
+    /// Whether the value, or only its low 32 bits, is known to differ from zero.
+    /// `non_zero` speaks about all 64 bits: 0x100000000 has a zero low half.
+    fn provenNonZero(self: RegState, is_64: bool) bool {
+        if (is_64) return self.non_zero;
+        return self.has_const and @as(u32, @truncate(@as(u64, @bitCast(self.const_val)))) != 0;
     }
 
     pub fn join(a: RegState, b: RegState) RegState {
@@ -1211,11 +1242,11 @@ fn refineBranchReg(
     }
     if (dst.kind == .scalar and src.kind == .scalar) {
         if (op == .jeq) {
-            if (src.non_zero) taken_dst.non_zero = true;
-            if (dst.non_zero) taken_src.non_zero = true;
+            if (src.provenNonZero(!is_32)) taken_dst.non_zero = true;
+            if (dst.provenNonZero(!is_32)) taken_src.non_zero = true;
         } else if (op == .jne) {
-            if (src.non_zero) fall_dst.non_zero = true;
-            if (dst.non_zero) fall_src.non_zero = true;
+            if (src.provenNonZero(!is_32)) fall_dst.non_zero = true;
+            if (dst.provenNonZero(!is_32)) fall_src.non_zero = true;
         }
     }
 }
@@ -1367,7 +1398,7 @@ pub const Verifier = struct {
             }
             if (eff_off < 0) return error.InvalidPointerDereference;
             if (options.ctx_size) |limit| {
-                if (eff_off + size_bytes > @as(i64, @intCast(limit))) {
+                if (@as(u64, @intCast(eff_off + size_bytes)) > limit) {
                     return error.InvalidPointerDereference;
                 }
             }
@@ -1646,7 +1677,7 @@ pub const Verifier = struct {
                                 st.regs[dst_idx] = RegState.knownScalar(0);
                             } else {
                                 var next = RegState.unknownScalar();
-                                if (a.op == .or_op and (dst_st.non_zero or src_st.non_zero)) next.non_zero = true;
+                                if (a.op == .or_op and (dst_st.provenNonZero(a.is_64) or src_st.provenNonZero(a.is_64))) next.non_zero = true;
                                 st.regs[dst_idx] = next;
                             }
                         }

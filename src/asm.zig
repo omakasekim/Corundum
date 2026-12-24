@@ -42,7 +42,8 @@ const LabelEntry = struct {
 
 const PendingFixup = struct {
     insn_idx: usize,
-    label: []const u8,
+    /// Null: a numeric offset, already in the instruction but counted in slots.
+    label: ?[]const u8,
     line: usize,
 };
 
@@ -111,13 +112,24 @@ fn parseReg(tok: []const u8) ?ParsedReg {
         'w', 'W' => false,
         else => return null,
     };
+    for (tok[1..]) |c| if (c < '0' or c > '9') return null;
+    if (tok.len == 3 and tok[1] == '0') return null; // no "r01"
     const num = std.fmt.parseUnsigned(u8, tok[1..], 10) catch return null;
     if (num > 10) return null;
     return .{ .reg = @fromBackingInt(@intCast(num)), .is_64 = is_64 };
 }
 
+/// Digits only, without the `_` separators Zig would accept. A leading zero means
+/// octal, as in LLVM and GNU as.
+fn parseDecimal(tok: []const u8) AssembleError!i64 {
+    const digits = if (tok.len > 0 and (tok[0] == '-' or tok[0] == '+')) tok[1..] else tok;
+    for (digits) |c| if (c < '0' or c > '9') return error.InvalidImmediate;
+    const base: u8 = if (digits.len > 1 and digits[0] == '0') 8 else 10;
+    return std.fmt.parseInt(i64, tok, base) catch return error.InvalidImmediate;
+}
+
 fn parseImm32(tok: []const u8) AssembleError!i32 {
-    if (tok.len == 0) return error.InvalidImmediate;
+    if (tok.len == 0 or std.mem.findScalar(u8, tok, '_') != null) return error.InvalidImmediate;
     if (std.mem.startsWith(u8, tok, "0x") or std.mem.startsWith(u8, tok, "0X")) {
         const u = std.fmt.parseUnsigned(u32, tok[2..], 16) catch return error.InvalidImmediate;
         return @bitCast(u);
@@ -128,13 +140,13 @@ fn parseImm32(tok: []const u8) AssembleError!i32 {
         if (mag == 0x8000_0000) return std.math.minInt(i32);
         return -@as(i32, @intCast(mag));
     }
-    const val = std.fmt.parseInt(i64, tok, 10) catch return error.InvalidImmediate;
+    const val = try parseDecimal(tok);
     if (val < std.math.minInt(i32) or val > std.math.maxInt(i32)) return error.InvalidImmediate;
     return @intCast(val);
 }
 
 fn parseImm64(tok: []const u8) AssembleError!i64 {
-    if (tok.len == 0) return error.InvalidImmediate;
+    if (tok.len == 0 or std.mem.findScalar(u8, tok, '_') != null) return error.InvalidImmediate;
     if (std.mem.startsWith(u8, tok, "0x") or std.mem.startsWith(u8, tok, "0X")) {
         const u = std.fmt.parseUnsigned(u64, tok[2..], 16) catch return error.InvalidImmediate;
         return @bitCast(u);
@@ -145,7 +157,7 @@ fn parseImm64(tok: []const u8) AssembleError!i64 {
         if (mag == 0x8000_0000_0000_0000) return std.math.minInt(i64);
         return -@as(i64, @intCast(mag));
     }
-    return std.fmt.parseInt(i64, tok, 10) catch return error.InvalidImmediate;
+    return parseDecimal(tok);
 }
 
 fn parseHelperId(tok: []const u8) AssembleError!i32 {
@@ -164,7 +176,7 @@ fn parseJumpTarget(tok: []const u8) AssembleError!JumpTarget {
     if (tok.len == 0) return error.UnexpectedToken;
     if (tok[0] == '+' or tok[0] == '-' or (tok[0] >= '0' and tok[0] <= '9')) {
         const s = if (tok[0] == '+') tok[1..] else tok;
-        const off = std.fmt.parseInt(i16, s, 10) catch return error.OffsetOutOfRange;
+        const off = std.math.cast(i16, parseImm32(s) catch return error.OffsetOutOfRange) orelse return error.OffsetOutOfRange;
         return .{ .rel = off };
     }
     if (!isValidLabelName(tok)) return error.UnexpectedToken;
@@ -215,7 +227,7 @@ fn parseMemOperand(raw: []const u8) AssembleError!MemOperand {
         const base_tok = trimSpaces(inner[0..idx]);
         const base_reg = parseReg(base_tok) orelse return error.InvalidRegister;
         if (!base_reg.is_64) return error.MismatchedRegisterWidth;
-        const sign: i32 = if (inner[idx] == '-') -1 else 1;
+        const sign: i64 = if (inner[idx] == '-') -1 else 1;
         const off_tok = trimSpaces(inner[idx + 1 ..]);
         const mag = parseImm32(off_tok) catch return error.InvalidMemoryOperand;
         const off32 = sign * mag;
@@ -364,7 +376,8 @@ fn parseStatement(stmt: []const u8) AssembleError!ParsedLine {
         const rhs_tok = trimSpaces(s[eq_idx + 1 ..]);
         if (rhs_tok.len == 0) return error.UnexpectedToken;
         if (parseReg(rhs_tok)) |src| {
-            if (!src.is_64) return error.MismatchedRegisterWidth;
+            // Stores of up to 32 bits may name the source `wN` (clang -mcpu=v3); the encoding is the same.
+            if (!src.is_64 and lhs_mem.size == 3) return error.MismatchedRegisterWidth;
             return .{ .insn = .{ .store_reg = .{
                 .dst = lhs_mem.base,
                 .src = src.reg,
@@ -392,8 +405,8 @@ fn parseStatement(stmt: []const u8) AssembleError!ParsedLine {
     if (alu_op == .mov) {
         // Memory load: `rD = *(uXX *)(rS +/- off)`
         if (rhs_full[0] == '*') {
-            if (!dst.is_64) return error.MismatchedRegisterWidth;
             const mem = try parseMemOperand(rhs_full);
+            if (!dst.is_64 and mem.size == 3) return error.MismatchedRegisterWidth;
             return .{ .insn = .{ .load = .{
                 .dst = dst.reg,
                 .src = mem.base,
@@ -541,8 +554,8 @@ pub const Assembler = struct {
                 return .{ .err = .{ .line = line_no, .err = err } };
             };
             out_insns[insn_count] = parsed.insn;
-            if (parsed.fixup_label) |lbl| {
-                fixups[fixup_count] = .{ .insn_idx = insn_count, .label = lbl, .line = line_no };
+            if (parsed.insn.jumpOffset() != null) {
+                fixups[fixup_count] = .{ .insn_idx = insn_count, .label = parsed.fixup_label, .line = line_no };
                 fixup_count += 1;
             }
             insn_count += 1;
@@ -552,11 +565,19 @@ pub const Assembler = struct {
             return .{ .err = .{ .line = 1, .err = error.EmptyProgram } };
         }
 
-        // Resolve symbolic branch/jump label targets
+        // Resolve symbolic branch/jump label targets and numeric slot offsets
         for (fixups[0..fixup_count]) |fx| {
+            const label = fx.label orelse {
+                const insn = &out_insns[fx.insn_idx];
+                const off = ebpf.logicalFromSlotOffset(out_insns[0..insn_count], fx.insn_idx, insn.jumpOffset().?) catch {
+                    return .{ .err = .{ .line = fx.line, .err = error.OffsetOutOfRange } };
+                };
+                insn.* = insn.withJumpOffset(off);
+                continue;
+            };
             var resolved: ?usize = null;
             for (labels[0..label_count]) |lbl| {
-                if (std.mem.eql(u8, lbl.name, fx.label)) {
+                if (std.mem.eql(u8, lbl.name, label)) {
                     resolved = lbl.pc;
                     break;
                 }
@@ -695,7 +716,16 @@ fn formatJumpOff(buf: []u8, off: i16) std.fmt.BufPrintError![]u8 {
     }
 }
 
-/// Format one `Insn` into canonical eBPF assembly text that round-trips cleanly through `Assembler`.
+/// Format instruction `pc` of a program. Jump offsets are printed in 8-byte slots, as LLVM and
+/// the kernel print them and as `Assembler` reads them.
+pub fn formatProgramInsn(insns: []const ebpf.Insn, pc: usize, buf: []u8) std.fmt.BufPrintError![]u8 {
+    const insn = insns[pc];
+    const off = insn.jumpOffset() orelse return formatInsnBuf(insn, buf);
+    return formatInsnBuf(insn.withJumpOffset(ebpf.slotFromLogicalOffset(insns, pc, off)), buf);
+}
+
+/// Format one `Insn` on its own; a jump offset is printed as stored. For the text of a whole
+/// program, which `Assembler` reads back exactly, use `formatProgramInsn`.
 pub fn formatInsnBuf(insn: ebpf.Insn, buf: []u8) std.fmt.BufPrintError![]u8 {
     var mem_buf: [48]u8 = undefined;
     var off_buf: [16]u8 = undefined;
@@ -865,8 +895,8 @@ test "disassemble -> assemble exact round-trip across all instruction kinds" {
 
     var text_buf: [2048]u8 = undefined;
     var pos: usize = 0;
-    for (prog) |insn| {
-        const line = try formatInsnBuf(insn, text_buf[pos..]);
+    for (0..prog.len) |pc| {
+        const line = try formatProgramInsn(&prog, pc, text_buf[pos..]);
         pos += line.len;
         text_buf[pos] = '\n';
         pos += 1;
