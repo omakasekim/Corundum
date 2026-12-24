@@ -35,7 +35,7 @@ ASM
 ./zig-out/bin/corundum selftest --json
 ```
 
-The verifier walks every path through the program. It tracks which registers and stack slots are initialized on each branch, bounds stack accesses (pointer offset arithmetic is overflow-checked, and a pointer whose offset leaves the tracked range can no longer be dereferenced), refuses writes to the read-only context, and with `--strict-div` requires a proof from branch predicates that a register divisor is non-zero. A conditional or unconditional jump must go forward by at least one slot; `goto +0` is rejected like a backward jump. The proof for a 32-bit division (`w0 /= w2`) needs a known constant, because a non-zero 64-bit value can have a zero low half.
+The verifier walks every path through the program. It tracks which registers and stack slots are initialized on each branch, bounds stack accesses (pointer offset arithmetic is overflow-checked, and a pointer whose offset leaves the tracked range can no longer be dereferenced), refuses writes to the read-only context, and with `--strict-div` requires a proof from branch predicates that a register divisor is non-zero. A conditional or unconditional jump must go forward by at least one slot; `goto +0` is rejected like a backward jump. A register whose value is known to be zero is rejected as a divisor, and a known shift amount outside 0 to 63 (0 to 31 for `w` registers) is rejected as well, with or without `--strict-div`. The proof for a 32-bit division (`w0 /= w2`) needs a known constant, because a non-zero 64-bit value can have a zero low half.
 
 The reference VM executes only programs that pass verification. Without `--strict-div` a register divisor may be zero; as RFC 9669 defines, the quotient is then 0 and the remainder is the dividend.
 
