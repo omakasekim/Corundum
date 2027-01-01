@@ -67,6 +67,29 @@ test "strict division: a non-zero 64-bit value says nothing about its low half" 
     try testing.expectEqual(1, (try ebpf.Verifier.analyze(insns[0..n], strict)).proved_nonzero_divs);
 }
 
+test "a 32-bit shift is judged by the low half of its amount" {
+    const head = "r0 = 3\nr2 = {s} ll\n{s}\nexit\n";
+    const cases = [_]struct { amount: []const u8, shift: []const u8, r0: ?u64 }{
+        .{ .amount = "0x100000001", .shift = "w0 <<= w2", .r0 = 6 }, // w2 is 1
+        .{ .amount = "-0xffffffff", .shift = "w0 >>= w2", .r0 = 1 }, // w2 is 1
+        .{ .amount = "0x100000020", .shift = "w0 <<= w2", .r0 = null }, // w2 is 32
+        .{ .amount = "-1", .shift = "w0 s>>= w2", .r0 = null },
+        .{ .amount = "0x100000001", .shift = "r0 <<= r2", .r0 = null },
+    };
+    for (cases) |case| {
+        var text: [128]u8 = undefined;
+        const source = try std.fmt.bufPrint(&text, head, .{ case.amount, case.shift });
+        var insns: [8]ebpf.Insn = undefined;
+        const n = try Assembler.assemble(source, &insns);
+        const res = vm.Vm.executeVerified(insns[0..n], &.{}, .{}, .{});
+        if (case.r0) |expected| {
+            try testing.expectEqual(expected, (try res).exec.r0);
+        } else {
+            try testing.expectError(error.InvalidShiftAmount, res);
+        }
+    }
+}
+
 test "division and modulo by zero follow RFC 9669 in the VM" {
     const cases = [_]struct { []const u8, u64 }{
         .{ "r0 /= r2", 0 },

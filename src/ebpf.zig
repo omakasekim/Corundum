@@ -1605,8 +1605,13 @@ pub const Verifier = struct {
                                 return .{ .err = .{ .pc = pc, .err = error.InvalidPointerArithmetic } };
                             }
                             if (src_st.has_const) {
-                                const max_shift: i64 = if (a.is_64) 64 else 32;
-                                if (src_st.const_val < 0 or src_st.const_val >= max_shift) {
+                                // `w` operations read only the low half of the amount.
+                                const amount: u64 = if (a.is_64)
+                                    @bitCast(src_st.const_val)
+                                else
+                                    @as(u32, @truncate(@as(u64, @bitCast(src_st.const_val))));
+                                const max_shift: u64 = if (a.is_64) 64 else 32;
+                                if (amount >= max_shift) {
                                     return .{ .err = .{ .pc = pc, .err = error.InvalidShiftAmount } };
                                 }
                             }

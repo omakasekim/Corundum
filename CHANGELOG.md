@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- A 32-bit shift by a register with a known value was judged by all 64 bits of it: after `r2 = 0x100000001 ll`,
+  `w0 <<= w2` was rejected with `InvalidShiftAmount` although `w2` is 1. Only the low half counts now.
+
 ## [0.3.0] - 2026-12-24
 
 ### Fixed
