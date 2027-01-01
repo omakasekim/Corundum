@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.3.1] - 2027-01-02
 
 ### Fixed
 - A 32-bit shift by a register with a known value was judged by all 64 bits of it: after `r2 = 0x100000001 ll`,
